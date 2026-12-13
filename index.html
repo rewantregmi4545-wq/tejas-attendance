@@ -1,0 +1,155 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111111">
+  <title>Tejas Fitness Center - Attendance</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 20px;
+      background: #111;
+      color: white;
+      font-family: Arial, sans-serif;
+      text-align: center;
+    }
+    .card {
+      max-width: 420px;
+      margin: 40px auto;
+      padding: 25px;
+      background: #222;
+      border-radius: 15px;
+    }
+    h1 { color: #ffd400; }
+    input, button {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 14px;
+      margin: 10px 0;
+      border-radius: 8px;
+      font-size: 16px;
+    }
+    input { border: 1px solid #777; }
+    button {
+      background: #ffd400;
+      border: none;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    .status { color: #ffd400; }
+    .note { color: #bbb; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>TEJAS FITNESS CENTER</h1>
+    <h3>Member Attendance</h3>
+
+    <p class="status" id="connection">Checking connection...</p>
+
+    <input id="phone" type="tel"
+      placeholder="Enter registered phone number">
+
+    <button onclick="recordAttendance('CHECK-IN')">
+      CHECK IN
+    </button>
+
+    <button onclick="recordAttendance('CHECK-OUT')">
+      CHECK OUT
+    </button>
+
+    <h3>Pending Records: <span id="count">0</span></h3>
+    <p class="note">
+      Offline records are saved on this phone.
+      They are not confirmed until verified by the gym.
+    </p>
+
+    <p id="message"></p>
+  </div>
+
+  <script>
+    const DB_NAME = "TejasOfflineAttendance";
+    let db;
+
+    const request = indexedDB.open(DB_NAME, 1);
+
+    request.onupgradeneeded = function(event) {
+      db = event.target.result;
+      db.createObjectStore("records", {
+        keyPath: "id",
+        autoIncrement: true
+      });
+    };
+
+    request.onsuccess = function(event) {
+      db = event.target.result;
+      updateCount();
+    };
+
+    request.onerror = function() {
+      document.getElementById("message").textContent =
+        "Unable to open local attendance storage.";
+    };
+
+    function updateConnection() {
+      document.getElementById("connection").textContent =
+        navigator.onLine ? "ONLINE" : "OFFLINE";
+    }
+
+    window.addEventListener("online", updateConnection);
+    window.addEventListener("offline", updateConnection);
+    updateConnection();
+
+    function recordAttendance(type) {
+      const phone = document.getElementById("phone").value.trim();
+      const message = document.getElementById("message");
+
+      if (!phone) {
+        message.textContent = "Please enter your phone number.";
+        return;
+      }
+
+      if (!db) {
+        message.textContent = "Storage is not ready. Please wait.";
+        return;
+      }
+
+      const transaction = db.transaction(["records"], "readwrite");
+      const store = transaction.objectStore("records");
+
+      store.add({
+        phone: phone,
+        type: type,
+        time: new Date().toISOString(),
+        status: "PENDING"
+      });
+
+      transaction.oncomplete = function() {
+        message.textContent =
+          type + " saved as PENDING. It is not yet confirmed.";
+        document.getElementById("phone").value = "";
+        updateCount();
+      };
+
+      transaction.onerror = function() {
+        message.textContent = "Could not save this record.";
+      };
+    }
+
+    function updateCount() {
+      if (!db) return;
+
+      const transaction = db.transaction(["records"], "readonly");
+      const store = transaction.objectStore("records");
+      const countRequest = store.count();
+
+      countRequest.onsuccess = function() {
+        document.getElementById("count").textContent =
+          countRequest.result;
+      };
+    }
+  </script>
+</body>
+</html>
