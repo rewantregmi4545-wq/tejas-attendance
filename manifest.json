@@ -1,0 +1,9 @@
+{
+  "name": "Tejas Fitness Center Attendance",
+  "short_name": "Tejas Attendance",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#111111",
+  "theme_color": "#ffd400",
+  "icons": []
+}
