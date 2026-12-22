@@ -53,35 +53,61 @@
     <input id="phone" type="tel"
       placeholder="Enter registered phone number">
 
-    <button onclick="recordAttendance('CHECK-IN')">
-      CHECK IN
-    </button>
+    <button onclick="recordAttendance('CHECK-IN')">CHECK IN</button>
+    <button onclick="recordAttendance('CHECK-OUT')">CHECK OUT</button>
 
-    <button onclick="recordAttendance('CHECK-OUT')">
-      CHECK OUT
-    </button>
+    <button onclick="syncRecords()">SYNC PENDING RECORDS</button>
 
     <h3>Pending Records: <span id="count">0</span></h3>
     <p class="note">
-      Offline records are saved on this phone.
-      They are not confirmed until verified by the gym.
+      Offline records remain pending until Google Sheets confirms them.
     </p>
-
     <p id="message"></p>
   </div>
 
+  <iframe id="syncFrame" style="display:none"></iframe>
+
   <script>
     const DB_NAME = "TejasOfflineAttendance";
-    let db;
+    const SYNC_URL =
+      "https://script.google.com/macros/s/AKfycbx6L6elW0Sqh_lieq1NuMpuol7sPyvQ6ZVmBh-dCAsnGsqVqC4VbRz_kdzqVwcVf_Vp/exec?page=syncbridge";
 
-    const request = indexedDB.open(DB_NAME, 1);
+    let db;
+    let syncing = false;
+
+    const frame = document.getElementById("syncFrame");
+
+    const request = indexedDB.open(DB_NAME, 2);
 
     request.onupgradeneeded = function(event) {
-      db = event.target.result;
-      db.createObjectStore("records", {
-        keyPath: "id",
-        autoIncrement: true
-      });
+      const database = event.target.result;
+      const transaction = event.target.transaction;
+
+      let store;
+
+      if (!database.objectStoreNames.contains("records")) {
+        store = database.createObjectStore("records", {
+          keyPath: "id",
+          autoIncrement: true
+        });
+      } else {
+        store = transaction.objectStore("records");
+      }
+
+      store.openCursor().onsuccess = function(event) {
+        const cursor = event.target.result;
+        if (!cursor) return;
+
+        const record = cursor.value;
+
+        if (!record.recordId) {
+          record.recordId =
+            "TEJAS-" + crypto.randomUUID();
+          cursor.update(record);
+        }
+
+        cursor.continue();
+      };
     };
 
     request.onsuccess = function(event) {
@@ -90,52 +116,59 @@
     };
 
     request.onerror = function() {
-      document.getElementById("message").textContent =
-        "Unable to open local attendance storage.";
+      showMessage("Unable to open local attendance storage.");
     };
+
+    function showMessage(message) {
+      document.getElementById("message").textContent = message;
+    }
 
     function updateConnection() {
       document.getElementById("connection").textContent =
         navigator.onLine ? "ONLINE" : "OFFLINE";
     }
 
-    window.addEventListener("online", updateConnection);
+    window.addEventListener("online", function() {
+      updateConnection();
+      syncRecords();
+    });
+
     window.addEventListener("offline", updateConnection);
     updateConnection();
 
     function recordAttendance(type) {
       const phone = document.getElementById("phone").value.trim();
-      const message = document.getElementById("message");
 
       if (!phone) {
-        message.textContent = "Please enter your phone number.";
+        showMessage("Please enter your phone number.");
         return;
       }
 
       if (!db) {
-        message.textContent = "Storage is not ready. Please wait.";
+        showMessage("Storage is not ready. Please wait.");
         return;
       }
 
-      const transaction = db.transaction(["records"], "readwrite");
-      const store = transaction.objectStore("records");
-
-      store.add({
+      const record = {
+        recordId: "TEJAS-" + crypto.randomUUID(),
         phone: phone,
         type: type,
         time: new Date().toISOString(),
         status: "PENDING"
-      });
+      };
+
+      const transaction = db.transaction(["records"], "readwrite");
+      transaction.objectStore("records").add(record);
 
       transaction.oncomplete = function() {
-        message.textContent =
-          type + " saved as PENDING. It is not yet confirmed.";
         document.getElementById("phone").value = "";
+        showMessage(type + " saved as PENDING.");
         updateCount();
+        if (navigator.onLine) syncRecords();
       };
 
       transaction.onerror = function() {
-        message.textContent = "Could not save this record.";
+        showMessage("Could not save this record.");
       };
     }
 
@@ -143,21 +176,117 @@
       if (!db) return;
 
       const transaction = db.transaction(["records"], "readonly");
-      const store = transaction.objectStore("records");
-      const countRequest = store.count();
+      const countRequest =
+        transaction.objectStore("records").count();
 
       countRequest.onsuccess = function() {
         document.getElementById("count").textContent =
           countRequest.result;
       };
     }
+
+    function syncRecords() {
+      if (!navigator.onLine) {
+        showMessage("You are offline. Records are saved on this phone.");
+        return;
+      }
+
+      if (!db || syncing) return;
+
+      syncing = true;
+      showMessage("Connecting to Google Sheets...");
+
+      const transaction = db.transaction(["records"], "readonly");
+      const store = transaction.objectStore("records");
+      const getAll = store.getAll();
+
+      getAll.onsuccess = function() {
+        const records = getAll.result;
+
+        if (records.length === 0) {
+          syncing = false;
+          showMessage("There are no pending records.");
+          return;
+        }
+
+        if (records.length > 100) {
+          syncing = false;
+          showMessage("More than 100 records pending. Please contact the owner.");
+          return;
+        }
+
+        frame.contentWindow.postMessage({
+          action: "SYNC_ATTENDANCE",
+          records: records.map(record => ({
+            recordId: record.recordId,
+            phone: record.phone,
+            type: record.type,
+            time: record.time
+          }))
+        }, "https://rewantregmi4545-wq.github.io");
+      };
+
+      getAll.onerror = function() {
+        syncing = false;
+        showMessage("Could not read pending records.");
+      };
+    }
+
+    window.addEventListener("message", function(event) {
+      if (event.source !== frame.contentWindow) return;
+
+      if (event.data.action === "SYNC_ERROR") {
+        syncing = false;
+        showMessage("Sync failed: " + event.data.message);
+        return;
+      }
+
+      if (event.data.action !== "SYNC_RESULT") return;
+
+      const results = event.data.result.results || [];
+
+      const transaction = db.transaction(["records"], "readwrite");
+      const store = transaction.objectStore("records");
+
+      let successCount = 0;
+      let failureCount = 0;
+
+      results.forEach(result => {
+        if (result.success) {
+          const getRequest = store.getAll();
+
+          getRequest.onsuccess = function() {
+            const record = getRequest.result.find(
+              item => item.recordId === result.recordId
+            );
+
+            if (record) store.delete(record.id);
+          };
+
+          successCount++;
+        } else {
+          failureCount++;
+        }
+      });
+
+      transaction.oncomplete = function() {
+        syncing = false;
+        updateCount();
+
+        showMessage(
+          successCount + " record(s) synchronized. " +
+          failureCount + " record(s) need attention."
+        );
+      };
+    });
+
+    frame.src = SYNC_URL;
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", function() {
+        navigator.serviceWorker.register("./service-worker.js");
+      });
+    }
   </script>
-<script>
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./service-worker.js");
-  });
-}
-</script>
 </body>
 </html>
