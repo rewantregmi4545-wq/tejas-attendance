@@ -46,6 +46,11 @@
       cursor: pointer;
     }
 
+    button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+    
     .status { color: #ffd400; }
     .note { color: #bbb; font-size: 13px; }
   </style>
@@ -61,8 +66,8 @@
     <input id="phone" type="tel"
       placeholder="Enter registered phone number">
 
-    <button onclick="recordAttendance('CHECK-IN')">CHECK IN</button>
-    <button onclick="recordAttendance('CHECK-OUT')">CHECK OUT</button>
+   <button id="checkInBtn" onclick="recordAttendance('CHECK-IN')">CHECK IN</button>
+<button id="checkOutBtn" onclick="recordAttendance('CHECK-OUT')">CHECK OUT</button>
     <button onclick="syncRecords()">SYNC PENDING RECORDS</button>
 
     <h3>Pending Records: <span id="count">0</span></h3>
@@ -83,6 +88,7 @@
 
     let db;
     let syncing = false;
+    let attendanceSaving = false;
     let syncScript = null;
     let syncTimeout = null;
 
@@ -144,43 +150,57 @@
     window.addEventListener("offline", updateConnection);
     updateConnection();
 
-    function recordAttendance(type) {
-      const phone = document.getElementById("phone").value.trim();
+function recordAttendance(type) {
+  if (attendanceSaving) return;
 
-      if (!phone) {
-        showMessage("Please enter your phone number.");
-        return;
-      }
+  const phone = document.getElementById("phone").value.trim();
 
-      if (!db) {
-        showMessage("Storage is not ready. Please wait.");
-        return;
-      }
+  if (!phone) {
+    showMessage("Please enter your phone number.");
+    return;
+  }
 
-      const record = {
-        recordId: "TEJAS-" + crypto.randomUUID(),
-        phone: phone,
-        type: type,
-        time: new Date().toISOString(),
-        status: "PENDING"
-      };
+  if (!db) {
+    showMessage("Storage is not ready. Please wait.");
+    return;
+  }
 
-      const transaction = db.transaction(["records"], "readwrite");
-      transaction.objectStore("records").add(record);
+  attendanceSaving = true;
 
-      transaction.oncomplete = function() {
-        document.getElementById("phone").value = "";
-        showMessage(type + " saved as PENDING.");
-        updateCount();
+  document.getElementById("checkInBtn").disabled = true;
+  document.getElementById("checkOutBtn").disabled = true;
 
-        if (navigator.onLine) syncRecords();
-      };
+  const record = {
+    recordId: "TEJAS-" + crypto.randomUUID(),
+    phone: phone,
+    type: type,
+    time: new Date().toISOString(),
+    status: "PENDING"
+  };
 
-      transaction.onerror = function() {
-        showMessage("Could not save this record.");
-      };
-    }
+  const transaction = db.transaction(["records"], "readwrite");
+  transaction.objectStore("records").add(record);
 
+  transaction.oncomplete = function() {
+    document.getElementById("phone").value = "";
+    showMessage(type + " saved as PENDING.");
+    updateCount();
+
+    attendanceSaving = false;
+    document.getElementById("checkInBtn").disabled = false;
+    document.getElementById("checkOutBtn").disabled = false;
+
+    if (navigator.onLine) syncRecords();
+  };
+
+  transaction.onerror = function() {
+    attendanceSaving = false;
+    document.getElementById("checkInBtn").disabled = false;
+    document.getElementById("checkOutBtn").disabled = false;
+    showMessage("Could not save this record.");
+  };
+}    
+    
     function updateCount() {
       if (!db) return;
 
