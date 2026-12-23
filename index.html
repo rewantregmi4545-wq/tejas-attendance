@@ -74,22 +74,19 @@
     <p id="message"></p>
   </div>
 
-  <iframe id="syncFrame" style="display:none"></iframe>
-
   <script>
     const DB_NAME = "TejasOfflineAttendance";
+    const DB_VERSION = 2;
 
     const SYNC_URL =
-      "https://script.google.com/macros/s/AKfycbx6L6elW0Sqh_lieq1NuMpuol7sPyvQ6ZVmBh-dCAsnGsqVqC4VbRz_kdzqVwcVf_Vp/exec?page=syncbridge";
+      "https://script.google.com/macros/s/AKfycbx6L6elW0Sqh_lieq1NuMpuol7sPyvQ6ZVmBh-dCAsnGsqVqC4VbRz_kdzqVwcVf_Vp/exec";
 
     let db;
     let syncing = false;
-    let bridgeReady = false;
-    let syncRequested = false;
+    let syncScript = null;
+    let syncTimeout = null;
 
-    const frame = document.getElementById("syncFrame");
-
-    const request = indexedDB.open(DB_NAME, 2);
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onupgradeneeded = function(event) {
       const database = event.target.result;
@@ -197,6 +194,20 @@
       };
     }
 
+    function finishSync() {
+      syncing = false;
+
+      if (syncTimeout) {
+        clearTimeout(syncTimeout);
+        syncTimeout = null;
+      }
+
+      if (syncScript) {
+        syncScript.remove();
+        syncScript = null;
+      }
+    }
+
     function syncRecords() {
       if (!navigator.onLine) {
         showMessage("You are offline. Records are saved on this phone.");
@@ -205,14 +216,8 @@
 
       if (!db || syncing) return;
 
-      if (!bridgeReady) {
-        syncRequested = true;
-        showMessage("Waiting for Google Sheets connection...");
-        return;
-      }
-
       syncing = true;
-      showMessage("Sending attendance records...");
+      showMessage("Preparing attendance records...");
 
       const transaction = db.transaction(["records"], "readonly");
       const getAll = transaction.objectStore("records").getAll();
@@ -221,72 +226,81 @@
         const records = getAll.result;
 
         if (records.length === 0) {
-          syncing = false;
+          finishSync();
           showMessage("There are no pending records.");
           return;
         }
 
-        if (records.length > 100) {
-          syncing = false;
-          showMessage("More than 100 records pending. Please contact the owner.");
-          return;
-        }
+        // Send a maximum of 10 records per request.
+        const recordsToSend = records.slice(0, 10).map(record => ({
+          recordId: record.recordId,
+          phone: record.phone,
+          type: record.type,
+          time: record.time
+        }));
 
-        frame.contentWindow.postMessage({
-          action: "SYNC_ATTENDANCE",
-          records: records.map(record => ({
-            recordId: record.recordId,
-            phone: record.phone,
-            type: record.type,
-            time: record.time
-          }))
-        }, "*");
+        showMessage("Sending attendance records to Google Sheets...");
+
+        const script = document.createElement("script");
+        syncScript = script;
+
+        const encodedRecords =
+          encodeURIComponent(JSON.stringify(recordsToSend));
+
+        script.src =
+          SYNC_URL +
+          "?action=sync&records=" +
+          encodedRecords +
+          "&_=" + Date.now();
+
+        script.onerror = function() {
+          finishSync();
+          showMessage("Connection failed. Your pending records are safe. Please try again.");
+        };
+
+        syncTimeout = setTimeout(function() {
+          finishSync();
+          showMessage("Google Sheets did not respond. Your pending records are safe. Please try again.");
+        }, 30000);
+
+        document.body.appendChild(script);
       };
 
       getAll.onerror = function() {
-        syncing = false;
+        finishSync();
         showMessage("Could not read pending records.");
       };
     }
 
-    window.addEventListener("message", function(event) {
-      if (event.source !== frame.contentWindow) return;
+    // Google Apps Script JSONP response callback.
+    window.tejasAttendanceSyncCallback = function(result) {
+      if (!syncing) return;
 
-      const data = event.data;
-
-      if (!data) return;
-
-      if (data.action === "BRIDGE_READY") {
-        bridgeReady = true;
-
-        if (syncRequested) {
-          syncRequested = false;
-          syncRecords();
-        }
-
+      if (!result || !Array.isArray(result.results)) {
+        finishSync();
+        showMessage(
+          "Google Apps Script returned an invalid response. Your records are safe."
+        );
         return;
       }
 
-      if (data.action === "SYNC_ERROR") {
-        syncing = false;
-        showMessage("Sync failed: " + data.message);
-        return;
-      }
+      const results = result.results;
 
-      if (data.action !== "SYNC_RESULT") return;
-
-      if (!data.result || !Array.isArray(data.result.results)) {
-        syncing = false;
-        showMessage("Invalid response from Google Sheets.");
-        return;
-      }
-
-      const results = data.result.results;
       const successfulIds = new Set(
         results
-          .filter(result => result.success)
-          .map(result => result.recordId)
+          .filter(item => item.success === true)
+          .map(item => item.recordId)
       );
+
+      if (successfulIds.size === 0) {
+        finishSync();
+
+        const errorMessage = result.error ||
+          (results.length ? results[0].message : "No records were synchronized.");
+
+        showMessage("Sync failed: " + errorMessage);
+        return;
+      }
 
       const transaction = db.transaction(["records"], "readwrite");
       const store = transaction.objectStore("records");
@@ -301,25 +315,30 @@
       };
 
       transaction.oncomplete = function() {
-        syncing = false;
-        updateCount();
-
         const successCount = successfulIds.size;
         const failureCount = results.length - successCount;
+
+        finishSync();
+        updateCount();
 
         showMessage(
           successCount + " record(s) synchronized. " +
           failureCount + " record(s) need attention."
         );
+
+        // If more than 10 records were pending, send the next batch.
+        if (failureCount === 0 && results.length === 10) {
+          setTimeout(syncRecords, 500);
+        }
       };
 
       transaction.onerror = function() {
-        syncing = false;
-        showMessage("Could not update local attendance records.");
+        finishSync();
+        showMessage(
+          "Could not update local records. Your records remain saved on this phone."
+        );
       };
-    });
-
-    frame.src = SYNC_URL;
+    };
 
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function() {
