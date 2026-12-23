@@ -65,6 +65,10 @@
 
     <input id="phone" type="tel"
       placeholder="Enter registered phone number">
+    
+    <button onclick="checkAttendanceStatus()">CHECK ATTENDANCE STATUS</button>
+
+<p id="attendanceStatus" class="status"></p>
 
    <button id="checkInBtn" onclick="recordAttendance('CHECK-IN')">CHECK IN</button>
 <button id="checkOutBtn" onclick="recordAttendance('CHECK-OUT')">CHECK OUT</button>
@@ -150,6 +154,91 @@
     window.addEventListener("offline", updateConnection);
     updateConnection();
 
+    let statusScript = null;
+let statusTimeout = null;
+
+function checkAttendanceStatus() {
+  const phone = document.getElementById("phone").value.trim();
+  const statusDisplay = document.getElementById("attendanceStatus");
+
+  if (!phone) {
+    statusDisplay.textContent = "Please enter your phone number.";
+    return;
+  }
+
+  if (!navigator.onLine) {
+    statusDisplay.textContent = "Status checking requires an internet connection.";
+    return;
+  }
+
+  if (statusScript) {
+    statusScript.remove();
+    statusScript = null;
+  }
+
+  if (statusTimeout) {
+    clearTimeout(statusTimeout);
+  }
+
+  statusDisplay.textContent = "Checking attendance status...";
+
+  const script = document.createElement("script");
+  statusScript = script;
+
+  script.src =
+    SYNC_URL +
+    "?action=status&phone=" +
+    encodeURIComponent(phone) +
+    "&_=" + Date.now();
+
+  script.onerror = function() {
+    finishStatusCheck();
+    statusDisplay.textContent = "Could not connect. Please try again.";
+  };
+
+  statusTimeout = setTimeout(function() {
+    finishStatusCheck();
+    statusDisplay.textContent = "Server did not respond. Please try again.";
+  }, 20000);
+
+  document.body.appendChild(script);
+}
+
+function finishStatusCheck() {
+  if (statusTimeout) {
+    clearTimeout(statusTimeout);
+    statusTimeout = null;
+  }
+
+  if (statusScript) {
+    statusScript.remove();
+    statusScript = null;
+  }
+}
+
+window.tejasAttendanceStatusCallback = function(result) {
+  finishStatusCheck();
+
+  const statusDisplay = document.getElementById("attendanceStatus");
+
+  if (!result || !result.success) {
+    statusDisplay.textContent =
+      result && result.error ? result.error : "Could not retrieve status.";
+    return;
+  }
+
+  if (!result.checkedIn) {
+    statusDisplay.textContent =
+      result.memberName + ": Not checked in today.";
+  } else if (result.checkedOut) {
+    statusDisplay.textContent =
+      result.memberName + ": Already checked out today.";
+  } else {
+    statusDisplay.textContent =
+      result.memberName + ": Checked in. You have not checked out yet.";
+  }
+};
+    
 function recordAttendance(type) {
   if (attendanceSaving) return;
 
