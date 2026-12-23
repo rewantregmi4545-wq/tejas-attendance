@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#111111">
   <link rel="manifest" href="./manifest.json">
   <title>Tejas Fitness Center - Attendance</title>
+
   <style>
     body {
       margin: 0;
@@ -16,6 +17,7 @@
       font-family: Arial, sans-serif;
       text-align: center;
     }
+
     .card {
       max-width: 420px;
       margin: 40px auto;
@@ -23,7 +25,9 @@
       background: #222;
       border-radius: 15px;
     }
+
     h1 { color: #ffd400; }
+
     input, button {
       box-sizing: border-box;
       width: 100%;
@@ -32,17 +36,21 @@
       border-radius: 8px;
       font-size: 16px;
     }
+
     input { border: 1px solid #777; }
+
     button {
       background: #ffd400;
       border: none;
       font-weight: bold;
       cursor: pointer;
     }
+
     .status { color: #ffd400; }
     .note { color: #bbb; font-size: 13px; }
   </style>
 </head>
+
 <body>
   <div class="card">
     <h1>TEJAS FITNESS CENTER</h1>
@@ -55,13 +63,14 @@
 
     <button onclick="recordAttendance('CHECK-IN')">CHECK IN</button>
     <button onclick="recordAttendance('CHECK-OUT')">CHECK OUT</button>
-
     <button onclick="syncRecords()">SYNC PENDING RECORDS</button>
 
     <h3>Pending Records: <span id="count">0</span></h3>
+
     <p class="note">
       Offline records remain pending until Google Sheets confirms them.
     </p>
+
     <p id="message"></p>
   </div>
 
@@ -69,11 +78,14 @@
 
   <script>
     const DB_NAME = "TejasOfflineAttendance";
+
     const SYNC_URL =
       "https://script.google.com/macros/s/AKfycbx6L6elW0Sqh_lieq1NuMpuol7sPyvQ6ZVmBh-dCAsnGsqVqC4VbRz_kdzqVwcVf_Vp/exec?page=syncbridge";
 
     let db;
     let syncing = false;
+    let bridgeReady = false;
+    let syncRequested = false;
 
     const frame = document.getElementById("syncFrame");
 
@@ -101,8 +113,7 @@
         const record = cursor.value;
 
         if (!record.recordId) {
-          record.recordId =
-            "TEJAS-" + crypto.randomUUID();
+          record.recordId = "TEJAS-" + crypto.randomUUID();
           cursor.update(record);
         }
 
@@ -164,6 +175,7 @@
         document.getElementById("phone").value = "";
         showMessage(type + " saved as PENDING.");
         updateCount();
+
         if (navigator.onLine) syncRecords();
       };
 
@@ -193,12 +205,17 @@
 
       if (!db || syncing) return;
 
+      if (!bridgeReady) {
+        syncRequested = true;
+        showMessage("Waiting for Google Sheets connection...");
+        return;
+      }
+
       syncing = true;
-      showMessage("Connecting to Google Sheets...");
+      showMessage("Sending attendance records...");
 
       const transaction = db.transaction(["records"], "readonly");
-      const store = transaction.objectStore("records");
-      const getAll = store.getAll();
+      const getAll = transaction.objectStore("records").getAll();
 
       getAll.onsuccess = function() {
         const records = getAll.result;
@@ -235,48 +252,70 @@
     window.addEventListener("message", function(event) {
       if (event.source !== frame.contentWindow) return;
 
-      if (event.data.action === "SYNC_ERROR") {
-        syncing = false;
-        showMessage("Sync failed: " + event.data.message);
+      const data = event.data;
+
+      if (!data) return;
+
+      if (data.action === "BRIDGE_READY") {
+        bridgeReady = true;
+
+        if (syncRequested) {
+          syncRequested = false;
+          syncRecords();
+        }
+
         return;
       }
 
-      if (event.data.action !== "SYNC_RESULT") return;
+      if (data.action === "SYNC_ERROR") {
+        syncing = false;
+        showMessage("Sync failed: " + data.message);
+        return;
+      }
 
-      const results = event.data.result.results || [];
+      if (data.action !== "SYNC_RESULT") return;
+
+      if (!data.result || !Array.isArray(data.result.results)) {
+        syncing = false;
+        showMessage("Invalid response from Google Sheets.");
+        return;
+      }
+
+      const results = data.result.results;
+      const successfulIds = new Set(
+        results
+          .filter(result => result.success)
+          .map(result => result.recordId)
+      );
 
       const transaction = db.transaction(["records"], "readwrite");
       const store = transaction.objectStore("records");
+      const getAll = store.getAll();
 
-      let successCount = 0;
-      let failureCount = 0;
-
-      results.forEach(result => {
-        if (result.success) {
-          const getRequest = store.getAll();
-
-          getRequest.onsuccess = function() {
-            const record = getRequest.result.find(
-              item => item.recordId === result.recordId
-            );
-
-            if (record) store.delete(record.id);
-          };
-
-          successCount++;
-        } else {
-          failureCount++;
-        }
-      });
+      getAll.onsuccess = function() {
+        getAll.result.forEach(record => {
+          if (successfulIds.has(record.recordId)) {
+            store.delete(record.id);
+          }
+        });
+      };
 
       transaction.oncomplete = function() {
         syncing = false;
         updateCount();
 
+        const successCount = successfulIds.size;
+        const failureCount = results.length - successCount;
+
         showMessage(
           successCount + " record(s) synchronized. " +
           failureCount + " record(s) need attention."
         );
+      };
+
+      transaction.onerror = function() {
+        syncing = false;
+        showMessage("Could not update local attendance records.");
       };
     });
 
